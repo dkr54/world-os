@@ -49,7 +49,7 @@
           <label>中间总结 M<input class="text_pole" type="number" name="middleCount" min="0" max="10000" required></label>
           <label>更早召回 K<input class="text_pole" type="number" name="recallCount" min="0" max="10000" required></label>
         </div>
-        <p class="fm-hint">中间总结和历史召回均保留对应楼层的用户消息，仅替换模型回复。尚未得到回复的用户消息始终保留。续写时至少保留正在续写的一楼。K 是召回上限。</p>
+        <p class="fm-hint">中间总结和历史召回均保留对应楼层的用户消息，仅替换模型回复。尚未得到回复的用户消息始终保留。续写时至少保留正在续写的一楼。更早区最多召回 K 楼，优先选取楼号最大的锁定楼层，再用关键词和向量补足。</p>
         <label>中间 M 楼缺少总结时
           <select class="text_pole" name="missingSummary"><option value="original">保留这一整楼原文</option><option value="omit">保留用户消息，略过模型回复</option></select>
         </label>
@@ -76,11 +76,11 @@
           <label class="checkbox_label"><input type="checkbox" name="keywordEnabled">启用关键词召回</label>
           <label>查询最近几条用户消息 D（含中间模型回复）<input class="text_pole" type="number" name="queryFloors" min="0" max="10000" required></label>
           <p class="fm-hint">从最新第 1 条用户消息往上，取到第 D 条用户消息，包含两者之间的全部模型回复。D=2 即“上条用户消息 → 中间模型回复 → 最新用户消息”；D=0 只取尚未得到回复的用户消息。</p>
-          <p class="fm-hint">先用最新一条用户消息匹配每楼已设置的触发词（手动或 AI 生成）。不足 K 楼时，再用完整查询文本匹配其余楼层。每轮都优先选楼层号较高的命中楼层，同一楼只选一次。仍有空位时才用完整查询文本进行向量召回。空关键词不参与关键词匹配。</p>
+          <p class="fm-hint">锁定召回后，用最新一条用户消息匹配每楼已设置的触发词（手动或 AI 生成）。不足 K 楼时，再用完整查询文本匹配其余楼层。每轮都优先选楼层号较高的命中楼层，同一楼只选一次。仍有空位时才用完整查询文本进行向量召回。空关键词不参与关键词匹配。</p>
         </details>
         <details id="fm-embedding-panel">
           <summary>③ 独立 Embedding 接口</summary>
-          <label class="checkbox_label"><input type="checkbox" name="vectorEnabled">关键词不足 K 楼时，用向量补足</label>
+          <label class="checkbox_label"><input type="checkbox" name="vectorEnabled">锁定和关键词召回不足 K 楼时，用向量补足</label>
           <label>API 地址<input class="text_pole fm-code" type="url" name="endpoint" placeholder="https://your-provider.example/v1" spellcheck="false"></label>
           <p class="fm-hint">填写 API 根地址（通常含 /v1）或完整 /embeddings 地址。从当前设备请求，服务需允许 CORS；HTTPS 页面不能访问普通 HTTP 服务。手机连接电脑上的接口时请使用电脑的局域网地址。</p>
           <label>API Key<input class="text_pole fm-code" type="password" name="apiKey" autocomplete="off" placeholder="本地免密服务可留空"></label>

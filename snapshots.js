@@ -100,6 +100,7 @@ export function validateSnapshot(input) {
     const records = data.metadata[MODULE_KEY];
     if (records !== null && (!Array.isArray(records.records) || records.records.some(record =>
         !plainObject(record) || typeof record.id !== 'string' || !Number.isInteger(record.floor) || record.floor < 1
+        || (record.locked !== undefined && typeof record.locked !== 'boolean')
         || (record.keywords !== undefined && (!Array.isArray(record.keywords) || record.keywords.some(word => typeof word !== 'string')))))) throw new Error('楼层记忆记录无效。');
     if (records) {
         const ids = new Set(), floors = new Set();

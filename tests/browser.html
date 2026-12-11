@@ -352,6 +352,93 @@ try {
         filter('');
         assert(document.querySelectorAll('.fm-record').length === 8, 'clearing search failed');
     });
+    await check('同聊天刷新保留楼层页码，清空搜索或切回聊天能返回原页', async () => {
+        const original = ctx;
+        const chat = Array.from({ length:32 }, (_, index) => ({
+            name:'向导', mes:'<summary>分页测试 ' + (index + 1) + '</summary>',
+        }));
+        const search = document.querySelector('#fm-record-search');
+        const page = () => document.querySelector('#fm-page').textContent;
+        const next = () => document.querySelector('#fm-next-page').click();
+        const filter = text => { search.value = text; search.dispatchEvent(new Event('input')); };
+        try {
+            ctx = { ...original, chat, chatId:'pagination-test', chatMetadata:{}, saveMetadata:async () => {} };
+            emit('CHAT_CHANGED');
+            document.querySelector('#fm-rescan').click();
+            await waitFor(() => page() === '1 / 3', 'editable pages not ready');
+            next(); next();
+            assert(page() === '3 / 3', 'could not browse the last page');
+            const summary = document.querySelector('.fm-record [data-field="summary"]');
+            summary.value = '保存第 25 楼';
+            summary.closest('.fm-record').querySelector('.fm-actions button').click();
+            await waitFor(() => document.querySelector('#fm-status').textContent.includes('已保存第 25 楼'), 'summary save');
+            assert(page() === '3 / 3', 'saving metadata reset the page');
+            emit('CHAT_CHANGED'); emit('CHAT_LOADED');
+            assert(page() === '3 / 3', 'same chat refresh reset the page');
+            filter('分页测试'); next();
+            assert(page() === '2 / 3', 'search results did not paginate independently');
+            filter('没有这个词');
+            assert(!document.querySelector('.fm-record'), 'unexpected result for missing term');
+            filter('');
+            assert(page() === '3 / 3', 'clearing search lost the unfiltered page');
+            const savedMetadata = ctx.chatMetadata;
+            ctx.chatMetadata = {};
+            emit('CHAT_LOADED');
+            ctx.chatMetadata = savedMetadata;
+            emit('CHAT_LOADED');
+            assert(page() === '3 / 3', 'temporarily unloaded metadata lost the page');
+            const pagedChat = ctx;
+            ctx = original; emit('CHAT_CHANGED');
+            assert(page() === '1 / 1', 'page leaked into another chat');
+            ctx = pagedChat; emit('CHAT_CHANGED');
+            assert(page() === '3 / 3', 'returning to the chat lost the page');
+            ctx.chat.length = 14;
+            document.querySelector('#fm-rescan').click();
+            await waitFor(() => page() === '2 / 2', 'removed floors did not clamp the last page');
+        } finally {
+            ctx = original;
+            emit('CHAT_CHANGED');
+        }
+    });
+    await check('更早区只选 K 个最新锁定楼层，近期和原文区各自注入', async () => {
+        const original = ctx;
+        const config = { ...ctx.extensionSettings[MODULE_KEY], recallCount: 1, vectorEnabled: false, keywordEnabled: false };
+        let persisted;
+        try {
+            ctx = { ...original, chat:makeChat(), chatId:'locked-floor-test', chatMetadata:{},
+                extensionSettings:{ ...original.extensionSettings, [MODULE_KEY]:config },
+                saveMetadata:async () => { persisted = structuredClone(ctx.chatMetadata); },
+            };
+            emit('CHAT_CHANGED');
+            document.querySelector('#fm-rescan').click();
+            await waitFor(() => document.querySelectorAll('.fm-record-lock').length === 8, 'lock buttons not ready');
+            const card = floor => document.querySelectorAll('.fm-record')[floor - 1];
+            const lock = floor => card(floor).querySelector('.fm-record-lock');
+            const draft = card(1).querySelector('[data-field="summary"]');
+            draft.value = '未提交草稿';
+            for (const floor of [1, 2, 5, 8]) lock(floor).click();
+            assert(draft.isConnected && draft.value === '未提交草稿', 'locking discarded the open draft');
+            await waitFor(() => [1,2,5,8].every(floor => persisted?.[MODULE_KEY].records[floor - 1].locked), 'persisted lock batch');
+            assert(persisted[MODULE_KEY].records[0].override === undefined, 'locking also committed the draft');
+            ctx.chatMetadata = structuredClone(persisted);
+            emit('CHAT_LOADED');
+            document.querySelector('#fm-rescan').click();
+            await waitFor(() => document.querySelector('#fm-status').textContent.includes('已同步 8 楼'), 'locked rescan');
+            assert([1,2,5,8].every(floor => lock(floor).getAttribute('aria-pressed') === 'true'), 'lock did not survive reloading');
+            const output = await generate();
+            const recalled = messages => messages.filter(message => message.mes.startsWith('[历史召回')).map(message => message.mes.split('\n')[0]);
+            assert(recalled(output).join(',') === '[历史召回 · 第 2 楼]', 'K did not select only the newest locked floor');
+            assert(output.filter(message => message.mes.includes(texts[4])).length === 1, 'locked middle floor duplicated');
+            assert(output.filter(message => message.mes.includes(texts[7])).length === 1, 'locked recent floor duplicated');
+            const preview = document.querySelector('#fm-preview-output').textContent;
+            assert(preview.includes('第 2 楼 · 锁定') && !preview.includes('第 1 楼 · 锁定'), 'preview differs from selected locked history');
+            lock(2).click();
+            assert(recalled(await generate()).join(',') === '[历史召回 · 第 1 楼]', 'next locked floor did not replace the unlocked one');
+        } finally {
+            ctx = original;
+            emit('CHAT_CHANGED');
+        }
+    });
     await check('关键词输入直接生效并保存原始逗号；输入期间保留焦点和总结草稿', async () => {
         document.querySelector('#fm-records-panel').open = true;
         const card = document.querySelectorAll('.fm-record')[5];
@@ -500,12 +587,12 @@ try {
         card.querySelector('[data-field="summary"]').value = '手工记录：森林中的约定';
         card.querySelector('[data-field="keywords"]').value = '星钥';
         card.querySelector('[data-field="keywords"]').dispatchEvent(new Event('input'));
-        card.querySelector('button').click();
+        card.querySelector('.fm-actions button').click();
         await waitFor(() => ctx.chatMetadata[MODULE_KEY].records[3].override, 'manual save');
         ctx.extensionSettings[MODULE_KEY].recallCount = 1;
         const output = await generate();
         assert(output[0].mes === '用户提问4' && output[1].mes.includes('第 4 楼') && output[1].mes.includes('手工记录'), 'manual keyword or user message ignored');
-        document.querySelectorAll('.fm-record')[3].querySelectorAll('button')[1].click();
+        document.querySelectorAll('.fm-record')[3].querySelectorAll('.fm-actions button')[1].click();
         await waitFor(() => ctx.chatMetadata[MODULE_KEY].records[3].override === undefined, 'reset');
         assert(ctx.chatMetadata[MODULE_KEY].records[3].extracted === texts[3], 'auto summary lost');
         assert(ctx.chatMetadata[MODULE_KEY].records[3].keywords[0] === '星钥', 'reset erased keywords');

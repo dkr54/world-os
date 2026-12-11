@@ -33,14 +33,15 @@ try { sessionRerankApiKey = sessionStorage.getItem(rerankSessionKey) ?? ''; } ca
 const aiKeywordSessionKey = MODULE_KEY + '.aiKeywordSessionKey';
 let sessionAIKeywordKey = '';
 try { sessionAIKeywordKey = sessionStorage.getItem(aiKeywordSessionKey) ?? ''; } catch { /* Memory-only key still works. */ }
-const keywordSaves = new WeakMap();
+const recordSaves = new WeakMap();
 const modelPickers = [];
 const pendingAutoMessages = new Set();
 let hostGenerating = false;
 let root;
 let floatingWindow;
 let characterApp;
-let recordsPage = 0;
+const recordsPagesByChat = new Map();
+let searchResultsPage = 0;
 let revision = 0;
 let syncQueue = Promise.resolve();
 let syncTimer;
@@ -85,16 +86,13 @@ function ensureCurrent(expectedRevision, expectedScope, signal) {
         throw new DOMException('聊天或设置已变化，操作已取消。', 'AbortError');
     }
 }
-async function saveRecords(next, ctx = context()) {
-    ctx.chatMetadata[MODULE_KEY] = { schema: 1, records: next };
-    await ctx.saveMetadata();
-}
-
 /** Start saving immediately and coalesce edits arriving during an in-flight save. */
-function persistKeywords(ctx, expectedScope) {
+async function saveRecords(next, ctx = context()) {
+    const expectedScope = scopeOf(ctx);
     const metadata = ctx.chatMetadata;
-    let state = keywordSaves.get(metadata);
-    if (!state) { state = { pending: false, promise: null }; keywordSaves.set(metadata, state); }
+    metadata[MODULE_KEY] = { schema: 1, records: next };
+    let state = recordSaves.get(metadata);
+    if (!state) { state = { pending: false, promise: null }; recordSaves.set(metadata, state); }
     state.pending = true;
     if (!state.promise) {
         state.promise = (async () => {
@@ -151,6 +149,8 @@ function describePlan(partitions, hits, next, query, warning) {
     const floorList = floors => floors.length ? floors.map(floor => floor.floor).join('、') : '无';
     const summaryMap = new Map(next.map(record => [record.id, record]));
     const missing = partitions.middle.filter(floor => !summaryOf(summaryMap.get(floor.id)));
+    const missingLocked = partitions.older.map(floor => summaryMap.get(floor.id))
+        .filter(record => record?.locked === true && !summaryOf(record));
     const lines = [
         '这是本扩展处理后的聊天部分，不包含角色卡、世界书和其他提示词。最终仍受 SillyTavern 的上下文长度限制。',
         '',
@@ -159,10 +159,14 @@ function describePlan(partitions, hits, next, query, warning) {
         '中间缺失总结：' + floorList(missing),
         '更早候选区：' + (partitions.older.length ? '第 ' + partitions.older[0].floor + '～' + partitions.older.at(-1).floor + ' 楼' : '无'),
         '召回：' + hits.length + ' 楼',
-        ...hits.map(hit => '  第 ' + hit.record.floor + ' 楼 · ' + (hit.reason === 'keyword'
-            ? '关键词：' + hit.matched.join('、')
-            : '向量相似度：' + hit.score.toFixed(4)
-                + (Number.isFinite(hit.rerankScore) ? ' · 重排相关度：' + hit.rerankScore.toFixed(4) : ''))),
+        ...hits.map(hit => {
+            const floor = '  第 ' + hit.record.floor + ' 楼 · ';
+            if (hit.reason === 'locked') return floor + '锁定';
+            if (hit.reason === 'keyword') return floor + '关键词：' + hit.matched.join('、');
+            return floor + '向量相似度：' + hit.score.toFixed(4)
+                + (Number.isFinite(hit.rerankScore) ? ' · 重排相关度：' + hit.rerankScore.toFixed(4) : '');
+        }),
+        ...(missingLocked.length ? ['已锁定但缺少总结：第 ' + floorList(missingLocked) + ' 楼'] : []),
         ...(warning ? ['', warning] : []),
         '', '查询文本:', query || '（无查询文本）',
     ];
@@ -189,7 +193,7 @@ async function planInjection(prompt, type, signal) {
     const latestUserQuery = processedQuery.at(-1)?.dialogue ?? '';
     const query = processedQuery.map(item => item.dialogue).filter(Boolean).join('\n\n');
     const vectorSearch = async (candidates, text, count) => {
-        status('关键词不足，正在检索 ' + candidates.length + ' 楼的向量…');
+        status('正在检索 ' + candidates.length + ' 楼的向量以补足召回…');
         const poolSize = config.rerankEnabled ? Math.max(count, config.rerankCandidates) : count;
         const hits = await vectorIndex.search(scope, candidates, text, poolSize, config, apiKey(config), {
             signal, progress: (done, total) => status('正在向量化总结：' + done + ' / ' + total),
@@ -204,9 +208,11 @@ async function planInjection(prompt, type, signal) {
     }
     const output = composePrompt(projection, partitions, next, hits, config);
     describePlan(partitions, hits, next, query, warning);
+    const lockedCount = hits.filter(hit => hit.reason === 'locked').length;
     const keywordCount = hits.filter(hit => hit.reason === 'keyword').length;
     status(warning || ('已保留 ' + partitions.recent.length + ' 楼原文、处理 ' + partitions.middle.length
-        + ' 楼总结，召回 ' + keywordCount + ' 楼关键词记忆和 ' + (hits.length - keywordCount) + ' 楼向量记忆。'),
+        + ' 楼总结，召回 ' + (lockedCount ? lockedCount + ' 楼锁定记忆、' : '') + keywordCount
+        + ' 楼关键词记忆和 ' + (hits.length - lockedCount - keywordCount) + ' 楼向量记忆。'),
     warning ? 'warning' : 'info');
     if (warning) globalThis.toastr?.warning?.(warning, '楼层记忆', { preventDuplicates: true });
     return output;
@@ -446,7 +452,7 @@ function setupModelPicker({ prefix, panelId, endpoint, key, model, timeout, labe
     });
 }
 
-function renderRecords(force = false) {
+function renderRecords(force = false, pageDelta = 0) {
     if (!root) return;
     const all = records();
     const list = root.querySelector('#fm-records');
@@ -456,12 +462,22 @@ function renderRecords(force = false) {
     if (!force && list.dataset.scope === currentScope && list.contains(active)
         && active?.dataset.field === 'keywords'
         && all.some(record => record.id === active.closest('.fm-record')?.dataset.recordId)) return;
-    const search = root.querySelector('#fm-record-search').value.toLocaleLowerCase();
+    const searchInput = root.querySelector('#fm-record-search');
+    if (list.dataset.scope !== currentScope) {
+        searchInput.value = '';
+        searchResultsPage = 0;
+    }
+    const search = searchInput.value.toLocaleLowerCase();
     const filtered = all.filter(record => [String(record.floor), summaryOf(record), ...(record.keywords ?? [])]
         .some(value => value.toLocaleLowerCase().includes(search)));
     const pageSize = 12;
     const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
-    recordsPage = Math.min(recordsPage, pageCount - 1);
+    const savedPage = search ? searchResultsPage : (recordsPagesByChat.get(currentScope) ?? 0);
+    const recordsPage = Math.max(0, Math.min(savedPage + pageDelta, pageCount - 1));
+    if (all.length && recordsPage !== savedPage) {
+        if (search) searchResultsPage = recordsPage;
+        else recordsPagesByChat.set(currentScope, recordsPage);
+    }
     root.querySelector('#fm-record-count').textContent = '(' + all.filter(record => summaryOf(record)).length + '/' + all.length + ')';
     list.replaceChildren();
     list.dataset.scope = currentScope;
@@ -470,6 +486,41 @@ function renderRecords(force = false) {
         card.dataset.recordId = record.id;
         const head = createElement('div', 'fm-record-head');
         head.append(createElement('strong', '', '第 ' + record.floor + ' 楼 · ' + record.name));
+        const lock = createElement('button', 'menu_button fm-record-lock');
+        lock.type = 'button';
+        lock.setAttribute('aria-label', '锁定第 ' + record.floor + ' 楼');
+        const lockIcon = createElement('i');
+        lockIcon.setAttribute('aria-hidden', 'true');
+        const showLock = locked => {
+            lock.setAttribute('aria-pressed', String(locked));
+            lock.title = locked ? '解除锁定' : '锁定这楼的总结';
+            lockIcon.className = 'fa-solid ' + (locked ? 'fa-lock' : 'fa-lock-open');
+        };
+        showLock(record.locked === true);
+        lock.append(lockIcon);
+        lock.addEventListener('click', () => {
+            const ctx = context();
+            const allRecords = records();
+            const current = allRecords.find(item => item.id === record.id);
+            if (currentScope !== scopeOf(ctx) || !current) {
+                notice('楼层已变化，请刷新后再编辑。', 'warning');
+                return;
+            }
+            const locked = current.locked !== true;
+            const updated = { ...current };
+            if (locked) updated.locked = true;
+            else delete updated.locked;
+            invalidate();
+            showLock(locked);
+            void saveRecords(allRecords.map(item => item === current ? updated : item), ctx).then(() => {
+                if (currentScope !== scopeOf() || records().find(item => item.id === record.id) !== updated) return;
+                status((locked ? '已锁定第 ' : '已解锁第 ') + updated.floor + ' 楼。'
+                    + (locked && !summaryOf(updated) ? '保存总结后可参与更早区的锁定召回。' : ''));
+            }).catch(error => {
+                if (currentScope === scopeOf()) notice('楼层锁定状态保存失败：' + error.message);
+            });
+        });
+        head.append(lock);
         card.append(head);
         const summary = appendField(card, '总结', summaryOf(record), 'summary', true);
         summary.rows = 4;
@@ -489,8 +540,7 @@ function renderRecords(force = false) {
             // Replace only this record; summaries are not re-extracted or committed by keyword input.
             const next = records().map(item => item.id === record.id
                 ? { ...item, keywordText: text, keywords: splitKeywords(text), keywordSource: 'manual' } : item);
-            ctx.chatMetadata[MODULE_KEY] = { schema: 1, records: next };
-            void persistKeywords(ctx, currentScope).then(() => {
+            void saveRecords(next, ctx).then(() => {
                 if (currentScope === scopeOf() && records().find(item => item.id === record.id)?.keywordText === text) {
                     status('已自动保存第 ' + record.floor + ' 楼关键词。');
                 }
@@ -774,9 +824,9 @@ async function initialize() {
         const result = await downloadMemory(data, 'floor-memory-' + scopeOf() + '.json');
         status('已导出本聊天总结；文件不包含密钥或向量。' + (result?.savedPath ? '\n保存位置：' + result.savedPath : ''));
     }));
-    root.querySelector('#fm-record-search').addEventListener('input', () => { recordsPage = 0; renderRecords(true); });
-    root.querySelector('#fm-prev-page').addEventListener('click', () => { recordsPage--; renderRecords(true); });
-    root.querySelector('#fm-next-page').addEventListener('click', () => { recordsPage++; renderRecords(true); });
+    root.querySelector('#fm-record-search').addEventListener('input', () => { searchResultsPage = 0; renderRecords(true); });
+    root.querySelector('#fm-prev-page').addEventListener('click', () => renderRecords(true, -1));
+    root.querySelector('#fm-next-page').addEventListener('click', () => renderRecords(true, 1));
     const { eventSource, eventTypes } = ctx;
     for (const name of [
         'CHAT_CHANGED', 'CHAT_LOADED', 'MESSAGE_RECEIVED', 'MESSAGE_SENT', 'MESSAGE_UPDATED',
@@ -798,7 +848,6 @@ async function initialize() {
             if (name === 'CHAT_CHANGED' || name === 'CHAT_LOADED') {
                 pendingAutoMessages.clear();
                 hostGenerating = false;
-                recordsPage = 0;
                 root.querySelector('#fm-preview-output').textContent = '';
                 root.querySelector('#fm-ai-diagnostics').textContent = '';
                 renderRecords(true);

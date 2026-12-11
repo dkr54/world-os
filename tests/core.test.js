@@ -97,12 +97,15 @@ test('删除前方楼层后标识稳定，楼号更新且旧记录被移除', ()
     const chat = conversation(3);
     const before = summaryRecords(buildFloors(chat).floors);
     before[2].override = 'manual';
+    before[2].locked = true;
     const floors = buildFloors(chat.slice(2)).floors;
     const after = reconcileRecords(floors, before, new Map(), rulesFingerprint(config()));
     assert.equal(after.length, 2);
     assert.equal(after[1].id, before[2].id);
     assert.equal(after[1].floor, 2);
     assert.equal(summaryOf(after[1]), 'manual');
+    assert.equal(after[1].locked, true);
+    assert.equal(after[0].locked, undefined);
 });
 test('重复且无日期的消息仍有不同记录 ID', () => {
     const { floors } = buildFloors([{ mes: 'same' }, { mes: 'same' }]);
@@ -116,6 +119,7 @@ test('更新正则提取结果保留人工覆盖', () => {
     old[0].keywordText = '星钥, 12，12';
     old[0].keywordSource = 'manual';
     old[0].keywordSummaryHash = 'prior-summary';
+    old[0].locked = true;
     const next = reconcileRecords(floors, old, new Map([[floors[0].id, 'new auto']]), 'new-rules');
     assert.equal(next[0].extracted, 'new auto');
     assert.equal(summaryOf(next[0]), 'manual');
@@ -123,6 +127,46 @@ test('更新正则提取结果保留人工覆盖', () => {
     assert.equal(keywordTextOf(next[0]), '星钥, 12，12');
     assert.equal(next[0].keywordSource, 'manual');
     assert.equal(next[0].keywordSummaryHash, 'prior-summary');
+    assert.equal(next[0].locked, true);
+});
+test('更早区先选锁定楼层，再用最新关键词和向量补足 K', async () => {
+    const locked = { ...record('locked', 2, '旧账本', ['账本']), locked: true };
+    const latest = record('latest', 4, '拿到钥匙', ['钥匙']);
+    const previous = record('previous', 6, '灯塔', ['灯塔']);
+    const semantic = record('semantic', 7, '港口', []);
+    const empty = { ...record('empty', 8, ' ', ['钥匙']), locked: true };
+    const records = [locked, latest, previous, semantic, empty];
+    const query = '灯塔\n钥匙';
+    const vector = async (remaining, text, limit) => {
+        assert.deepEqual(remaining, [semantic]);
+        assert.equal(text, query);
+        assert.equal(limit, 1);
+        return [{ record: semantic, score: 0.9 }];
+    };
+    const ranked = await retrieveMemories(records, query, config({ recallCount: 2 }), () => assert.fail('召回已满'), '钥匙');
+    assert.deepEqual(ranked.hits.map(hit => [hit.record.id, hit.reason]), [['locked', 'locked'], ['latest', 'keyword']]);
+    const filled = await retrieveMemories(records, query, config({ recallCount: 4 }), vector, '钥匙');
+    assert.deepEqual(filled.hits.map(hit => hit.reason), ['locked', 'keyword', 'keyword', 'vector']);
+});
+test('锁定楼层无查询也召回，最多选 K 个最新锁定楼层并按时间顺序注入', async () => {
+    const locked = Array.from({ length: 12 }, (_, index) => ({
+        ...record('locked-' + (12 - index), 12 - index, '旧总结', []), locked: true,
+    }));
+    const records = [
+        record('ordinary', 13, '钥匙', ['钥匙']),
+        ...locked,
+    ];
+    const vector = () => assert.fail('只应召回锁定楼层');
+    for (const recallCount of [0, 1, 10, 12, 14]) {
+        const settings = config({ recallCount });
+        const expected = locked.slice(0, recallCount).map(item => item.floor).reverse();
+        const { hits } = await retrieveMemories(records, '', settings, vector);
+        assert.deepEqual(hits.map(hit => hit.record.floor), expected);
+        if (recallCount <= locked.length) {
+            const withQuery = await retrieveMemories(records, '钥匙', settings, vector);
+            assert.deepEqual(withQuery.hits.map(hit => hit.record.floor), expected);
+        }
+    }
 });
 test('关键词命中已满 K 时不调用向量接口', async () => {
     let calls = 0;

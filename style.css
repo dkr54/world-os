@@ -22,6 +22,8 @@
 .floor-memory .fm-rule, .floor-memory .fm-record { border: 1px solid rgba(160, 160, 160, .25); padding: 10px; border-radius: 7px; margin: 10px 0; }
 .floor-memory .fm-rule-head, .floor-memory .fm-record-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .floor-memory .fm-record-head { font-size: .9em; margin-bottom: 6px; }
+.floor-memory .fm-record-lock { min-width: 42px; margin: 0; flex-shrink: 0; }
+.floor-memory .fm-record-lock[aria-pressed="true"] { color: var(--fm-accent); border-color: var(--fm-accent); }
 .floor-memory .fm-record small { opacity: .7; }
 .floor-memory button:disabled { opacity: .4; cursor: default; }
 @media (max-width: 420px) { .floor-memory .fm-grid { grid-template-columns: 1fr; gap: 0; } }

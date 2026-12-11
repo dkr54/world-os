@@ -310,6 +310,7 @@ export function reconcileRecords(floors, previous, extracted, signature) {
         if (typeof prior?.keywordText === 'string') record.keywordText = prior.keywordText;
         if (['manual', 'ai'].includes(prior?.keywordSource)) record.keywordSource = prior.keywordSource;
         if (typeof prior?.keywordSummaryHash === 'string') record.keywordSummaryHash = prior.keywordSummaryHash;
+        if (prior?.locked === true) record.locked = true;
         return record;
     });
 }
@@ -380,16 +381,20 @@ export function rankKeywords(records, query, settings) {
         .sort((a, b) => b.record.floor - a.record.floor);
 }
 
-/** Match the latest user message first, then the full query. Vectors only see remaining floors. */
+/** Retrieve locked older floors, then fill the remaining slots with keywords and vectors. */
 export async function retrieveMemories(records, query, settings, vectorSearch, latestUserQuery = query) {
     const limit = settings.recallCount;
-    if (!limit || !query.trim()) return { hits: [], warning: '' };
-    let remainder = records.filter(record => summaryOf(record));
-    let selected = [];
+    if (!limit) return { hits: [], warning: '' };
+    const available = records.filter(record => summaryOf(record));
+    const selected = available.filter(record => record.locked === true).sort((a, b) => b.floor - a.floor)
+        .slice(0, limit).reverse()
+        .map(record => ({ record, reason: 'locked', matched: [] }));
+    if (selected.length === limit || !query.trim()) return { hits: selected, warning: '' };
+    let remainder = available.filter(record => record.locked !== true);
     for (const text of new Set([latestUserQuery, query])) {
         const hits = rankKeywords(remainder, text, settings);
         if (!hits.length) continue;
-        selected = selected.concat(hits.slice(0, limit - selected.length));
+        selected.push(...hits.slice(0, limit - selected.length));
         if (selected.length === limit) break;
         const matchedIds = new Set(hits.map(hit => hit.record.id));
         remainder = remainder.filter(record => !matchedIds.has(record.id));
@@ -413,7 +418,7 @@ export async function retrieveMemories(records, query, settings, vectorSearch, l
             }
         } catch (error) {
             if (error.name === 'AbortError') throw error;
-            warning = '向量召回不可用，已保留关键词结果：' + error.message;
+            warning = '向量召回不可用，已保留已选楼层：' + error.message;
         }
     }
     return { hits: selected.sort((a, b) => a.record.floor - b.record.floor), warning };
