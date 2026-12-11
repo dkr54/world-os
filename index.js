@@ -42,6 +42,7 @@ let floatingWindow;
 let characterApp;
 const recordsPagesByChat = new Map();
 let searchResultsPage = 0;
+const lockedRecordPages = { browse: 0, search: 0 };
 let revision = 0;
 let syncQueue = Promise.resolve();
 let syncTimer;
@@ -463,19 +464,28 @@ function renderRecords(force = false, pageDelta = 0) {
         && active?.dataset.field === 'keywords'
         && all.some(record => record.id === active.closest('.fm-record')?.dataset.recordId)) return;
     const searchInput = root.querySelector('#fm-record-search');
+    const lockedFilter = root.querySelector('#fm-record-locked-only');
     if (list.dataset.scope !== currentScope) {
         searchInput.value = '';
         searchResultsPage = 0;
+        lockedFilter.checked = false;
+        lockedRecordPages.browse = 0;
+        lockedRecordPages.search = 0;
     }
     const search = searchInput.value.toLocaleLowerCase();
-    const filtered = all.filter(record => [String(record.floor), summaryOf(record), ...(record.keywords ?? [])]
-        .some(value => value.toLocaleLowerCase().includes(search)));
+    const lockedOnly = lockedFilter.checked;
+    const filtered = all.filter(record => (!lockedOnly || record.locked === true)
+        && [String(record.floor), summaryOf(record), ...(record.keywords ?? [])]
+            .some(value => value.toLocaleLowerCase().includes(search)));
     const pageSize = 12;
     const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
-    const savedPage = search ? searchResultsPage : (recordsPagesByChat.get(currentScope) ?? 0);
+    const pageKey = search ? 'search' : 'browse';
+    const regularPage = search ? searchResultsPage : (recordsPagesByChat.get(currentScope) ?? 0);
+    const savedPage = lockedOnly ? lockedRecordPages[pageKey] : regularPage;
     const recordsPage = Math.max(0, Math.min(savedPage + pageDelta, pageCount - 1));
     if (all.length && recordsPage !== savedPage) {
-        if (search) searchResultsPage = recordsPage;
+        if (lockedOnly) lockedRecordPages[pageKey] = recordsPage;
+        else if (search) searchResultsPage = recordsPage;
         else recordsPagesByChat.set(currentScope, recordsPage);
     }
     root.querySelector('#fm-record-count').textContent = '(' + all.filter(record => summaryOf(record)).length + '/' + all.length + ')';
@@ -512,7 +522,9 @@ function renderRecords(force = false, pageDelta = 0) {
             else delete updated.locked;
             invalidate();
             showLock(locked);
-            void saveRecords(allRecords.map(item => item === current ? updated : item), ctx).then(() => {
+            const saving = saveRecords(allRecords.map(item => item === current ? updated : item), ctx);
+            if (lockedOnly) renderRecords(true);
+            void saving.then(() => {
                 if (currentScope !== scopeOf() || records().find(item => item.id === record.id) !== updated) return;
                 status((locked ? '已锁定第 ' : '已解锁第 ') + updated.floor + ' 楼。'
                     + (locked && !summaryOf(updated) ? '保存总结后可参与更早区的锁定召回。' : ''));
@@ -572,7 +584,8 @@ function renderRecords(force = false, pageDelta = 0) {
         reset.addEventListener('click', () => runAction(() => edit(true)));
         buttons.append(save, reset); card.append(buttons); list.append(card);
     }
-    if (!filtered.length) list.append(createElement('p', 'fm-hint', '没有匹配的楼层。打开聊天后点击“提取／刷新本聊天总结”。'));
+    if (!filtered.length) list.append(createElement('p', 'fm-hint', lockedOnly ? '没有匹配的已锁定楼层。'
+        : '没有匹配的楼层。打开聊天后点击“提取／刷新本聊天总结”。'));
     root.querySelector('#fm-page').textContent = (recordsPage + 1) + ' / ' + pageCount;
     root.querySelector('#fm-prev-page').disabled = recordsPage === 0;
     root.querySelector('#fm-next-page').disabled = recordsPage + 1 >= pageCount;
@@ -824,7 +837,12 @@ async function initialize() {
         const result = await downloadMemory(data, 'floor-memory-' + scopeOf() + '.json');
         status('已导出本聊天总结；文件不包含密钥或向量。' + (result?.savedPath ? '\n保存位置：' + result.savedPath : ''));
     }));
-    root.querySelector('#fm-record-search').addEventListener('input', () => { searchResultsPage = 0; renderRecords(true); });
+    root.querySelector('#fm-record-search').addEventListener('input', () => {
+        searchResultsPage = 0;
+        lockedRecordPages.search = 0;
+        renderRecords(true);
+    });
+    root.querySelector('#fm-record-locked-only').addEventListener('change', () => renderRecords(true));
     root.querySelector('#fm-prev-page').addEventListener('click', () => renderRecords(true, -1));
     root.querySelector('#fm-next-page').addEventListener('click', () => renderRecords(true, 1));
     const { eventSource, eventTypes } = ctx;

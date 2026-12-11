@@ -400,6 +400,50 @@ try {
             emit('CHAT_CHANGED');
         }
     });
+    await check('只看锁定与文字搜索组合筛选，切换恢复页码，解锁后立即收回空页', async () => {
+        const original = ctx;
+        const list = document.querySelector('#fm-records');
+        const checkbox = document.querySelector('#fm-record-locked-only');
+        const search = document.querySelector('#fm-record-search');
+        const filter = value => { search.value = value; search.dispatchEvent(new Event('input')); };
+        const page = () => document.querySelector('#fm-page').textContent;
+        const next = () => document.querySelector('#fm-next-page').click();
+        const records = Array.from({length:32}, (_, i) => ({
+            id:'filter-' + i, floor:i + 1, name:'向导', extracted:i === 31 ? '未锁线索' : '共同线索',
+            locked:i % 2 === 0 && i <= 24,
+        }));
+        try {
+            ctx = { ...original, chatId:'locked-filter-test', chatMetadata:{ [MODULE_KEY]:{schema:1, records} }, saveMetadata:async () => {} };
+            emit('CHAT_CHANGED');
+            next(); next();
+            assert(page() === '3 / 3', 'ordinary page not ready');
+            checkbox.click();
+            assert(page() === '1 / 2' && !list.querySelector('[aria-pressed="false"]'), 'filter included an unlocked floor');
+            next();
+            assert(list.querySelector('.fm-record').dataset.recordId === 'filter-24', 'wrong last locked page');
+            checkbox.click();
+            assert(page() === '3 / 3', 'closing the filter lost the ordinary page');
+            filter('共同线索'); next();
+            assert(page() === '2 / 3', 'search page not ready');
+            checkbox.click();
+            assert(search.value === '共同线索' && page() === '1 / 2', 'filtered search did not start independently');
+            checkbox.click();
+            assert(page() === '2 / 3' && search.value === '共同线索', 'ordinary search page or text lost');
+            checkbox.click();
+            filter('未锁线索');
+            assert(!list.querySelector('.fm-record'), 'search included a matching unlocked floor');
+            filter('');
+            assert(page() === '2 / 2', 'clearing text lost the locked-only page');
+            list.querySelector('.fm-record-lock').click();
+            assert(page() === '1 / 1' && list.querySelectorAll('.fm-record').length === 12, 'unlocking did not remove the last page');
+            assert(!ctx.chatMetadata[MODULE_KEY].records[24].locked, 'last result still locked');
+            checkbox.click();
+            assert(page() === '3 / 3', 'unlocking in filtered mode changed the ordinary page');
+        } finally {
+            ctx = original;
+            emit('CHAT_CHANGED');
+        }
+    });
     await check('更早区只选 K 个最新锁定楼层，近期和原文区各自注入', async () => {
         const original = ctx;
         const config = { ...ctx.extensionSettings[MODULE_KEY], recallCount: 1, vectorEnabled: false, keywordEnabled: false };
