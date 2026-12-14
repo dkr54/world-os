@@ -42,7 +42,10 @@ let floatingWindow;
 let characterApp;
 const recordsPagesByChat = new Map();
 let searchResultsPage = 0;
-const lockedRecordPages = { browse: 0, search: 0 };
+const filteredRecordPages = {
+    locked: { browse: 0, search: 0 },
+    favorite: { browse: 0, search: 0 },
+};
 let revision = 0;
 let syncQueue = Promise.resolve();
 let syncTimer;
@@ -118,8 +121,7 @@ function synchronize(signal) {
         const snapshot = snapshotChat(ctx.chat);
         const { floors } = buildFloors(snapshot);
         const signature = rulesFingerprint(config);
-        const previous = records();
-        const previousById = new Map(previous.map(record => [record.id, record]));
+        const previousById = new Map(records().map(record => [record.id, record]));
         const needed = floors.filter(floor => previousById.get(floor.id)?.rules !== signature);
         ensureCurrent(expectedRevision, scope, signal);
         const outputs = await regexRunner.runBatches(needed.map(floor => floor.text), config, signal,
@@ -130,6 +132,8 @@ function synchronize(signal) {
             throw new DOMException('消息已发生变化，请重新尝试。', 'AbortError');
         }
         const extracted = new Map(needed.map((floor, index) => [floor.id, outputs[index].summary]));
+        // Favorites can change during extraction without interrupting a generation.
+        const previous = records();
         const next = reconcileRecords(floors, previous, extracted, signature);
         if (JSON.stringify(previous) !== JSON.stringify(next)) {
             await saveRecords(next, ctx);
@@ -453,6 +457,51 @@ function setupModelPicker({ prefix, panelId, endpoint, key, model, timeout, labe
     });
 }
 
+function recordMarkButton(record, field, currentScope, activeFilter) {
+    const isLock = field === 'locked';
+    const label = isLock ? '锁定' : '收藏';
+    const button = createElement('button', 'menu_button ' + (isLock ? 'fm-record-lock' : 'fm-record-favorite'));
+    button.type = 'button';
+    button.setAttribute('aria-label', label + '第 ' + record.floor + ' 楼');
+    const icon = createElement('span');
+    icon.setAttribute('aria-hidden', 'true');
+    button.append(icon);
+    const showMark = active => {
+        button.setAttribute('aria-pressed', String(active));
+        button.title = active ? (isLock ? '解除锁定' : '取消收藏') : label + '这楼';
+        if (isLock) icon.className = 'fa-solid ' + (active ? 'fa-lock' : 'fa-lock-open');
+        else icon.textContent = active ? '★' : '☆';
+    };
+    showMark(record[field] === true);
+    button.addEventListener('click', async () => {
+        const ctx = context();
+        const allRecords = records();
+        const current = allRecords.find(item => item.id === record.id);
+        if (currentScope !== scopeOf(ctx) || !current) {
+            notice('楼层已变化，请刷新后再编辑。', 'warning');
+            return;
+        }
+        const active = current[field] !== true;
+        const updated = { ...current };
+        if (active) updated[field] = true;
+        else delete updated[field];
+        if (isLock) invalidate();
+        showMark(active);
+        try {
+            const saving = saveRecords(allRecords.map(item => item === current ? updated : item), ctx);
+            if (activeFilter === field) renderRecords(true);
+            await saving;
+            if (currentScope !== scopeOf() || records().find(item => item.id === record.id) !== updated) return;
+            const action = active ? label : (isLock ? '解锁' : '取消收藏');
+            status('已' + action + '第 ' + updated.floor + ' 楼。'
+                + (isLock && active && !summaryOf(updated) ? '保存总结后可参与更早区的锁定召回。' : ''));
+        } catch (error) {
+            if (currentScope === scopeOf()) notice('楼层' + label + '状态保存失败：' + error.message);
+        }
+    });
+    return button;
+}
+
 function renderRecords(force = false, pageDelta = 0) {
     if (!root) return;
     const all = records();
@@ -464,27 +513,29 @@ function renderRecords(force = false, pageDelta = 0) {
         && active?.dataset.field === 'keywords'
         && all.some(record => record.id === active.closest('.fm-record')?.dataset.recordId)) return;
     const searchInput = root.querySelector('#fm-record-search');
-    const lockedFilter = root.querySelector('#fm-record-locked-only');
+    const filters = root.querySelector('.fm-record-filters');
     if (list.dataset.scope !== currentScope) {
         searchInput.value = '';
         searchResultsPage = 0;
-        lockedFilter.checked = false;
-        lockedRecordPages.browse = 0;
-        lockedRecordPages.search = 0;
+        for (const checkbox of filters.querySelectorAll('input:checked')) checkbox.checked = false;
+        for (const pages of Object.values(filteredRecordPages)) {
+            pages.browse = 0;
+            pages.search = 0;
+        }
     }
     const search = searchInput.value.toLocaleLowerCase();
-    const lockedOnly = lockedFilter.checked;
-    const filtered = all.filter(record => (!lockedOnly || record.locked === true)
+    const activeFilter = filters.querySelector('input:checked')?.value;
+    const filtered = all.filter(record => (!activeFilter || record[activeFilter] === true)
         && [String(record.floor), summaryOf(record), ...(record.keywords ?? [])]
             .some(value => value.toLocaleLowerCase().includes(search)));
     const pageSize = 12;
     const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
     const pageKey = search ? 'search' : 'browse';
     const regularPage = search ? searchResultsPage : (recordsPagesByChat.get(currentScope) ?? 0);
-    const savedPage = lockedOnly ? lockedRecordPages[pageKey] : regularPage;
+    const savedPage = activeFilter ? filteredRecordPages[activeFilter][pageKey] : regularPage;
     const recordsPage = Math.max(0, Math.min(savedPage + pageDelta, pageCount - 1));
     if (all.length && recordsPage !== savedPage) {
-        if (lockedOnly) lockedRecordPages[pageKey] = recordsPage;
+        if (activeFilter) filteredRecordPages[activeFilter][pageKey] = recordsPage;
         else if (search) searchResultsPage = recordsPage;
         else recordsPagesByChat.set(currentScope, recordsPage);
     }
@@ -496,43 +547,10 @@ function renderRecords(force = false, pageDelta = 0) {
         card.dataset.recordId = record.id;
         const head = createElement('div', 'fm-record-head');
         head.append(createElement('strong', '', '第 ' + record.floor + ' 楼 · ' + record.name));
-        const lock = createElement('button', 'menu_button fm-record-lock');
-        lock.type = 'button';
-        lock.setAttribute('aria-label', '锁定第 ' + record.floor + ' 楼');
-        const lockIcon = createElement('i');
-        lockIcon.setAttribute('aria-hidden', 'true');
-        const showLock = locked => {
-            lock.setAttribute('aria-pressed', String(locked));
-            lock.title = locked ? '解除锁定' : '锁定这楼的总结';
-            lockIcon.className = 'fa-solid ' + (locked ? 'fa-lock' : 'fa-lock-open');
-        };
-        showLock(record.locked === true);
-        lock.append(lockIcon);
-        lock.addEventListener('click', () => {
-            const ctx = context();
-            const allRecords = records();
-            const current = allRecords.find(item => item.id === record.id);
-            if (currentScope !== scopeOf(ctx) || !current) {
-                notice('楼层已变化，请刷新后再编辑。', 'warning');
-                return;
-            }
-            const locked = current.locked !== true;
-            const updated = { ...current };
-            if (locked) updated.locked = true;
-            else delete updated.locked;
-            invalidate();
-            showLock(locked);
-            const saving = saveRecords(allRecords.map(item => item === current ? updated : item), ctx);
-            if (lockedOnly) renderRecords(true);
-            void saving.then(() => {
-                if (currentScope !== scopeOf() || records().find(item => item.id === record.id) !== updated) return;
-                status((locked ? '已锁定第 ' : '已解锁第 ') + updated.floor + ' 楼。'
-                    + (locked && !summaryOf(updated) ? '保存总结后可参与更早区的锁定召回。' : ''));
-            }).catch(error => {
-                if (currentScope === scopeOf()) notice('楼层锁定状态保存失败：' + error.message);
-            });
-        });
-        head.append(lock);
+        const marks = createElement('div', 'fm-record-marks');
+        marks.append(recordMarkButton(record, 'favorite', currentScope, activeFilter),
+            recordMarkButton(record, 'locked', currentScope, activeFilter));
+        head.append(marks);
         card.append(head);
         const summary = appendField(card, '总结', summaryOf(record), 'summary', true);
         summary.rows = 4;
@@ -584,8 +602,12 @@ function renderRecords(force = false, pageDelta = 0) {
         reset.addEventListener('click', () => runAction(() => edit(true)));
         buttons.append(save, reset); card.append(buttons); list.append(card);
     }
-    if (!filtered.length) list.append(createElement('p', 'fm-hint', lockedOnly ? '没有匹配的已锁定楼层。'
-        : '没有匹配的楼层。打开聊天后点击“提取／刷新本聊天总结”。'));
+    if (!filtered.length) {
+        let message = '没有匹配的楼层。打开聊天后点击“提取／刷新本聊天总结”。';
+        if (activeFilter === 'locked') message = '没有匹配的已锁定楼层。';
+        if (activeFilter === 'favorite') message = search ? '没有匹配的收藏楼层。' : '点击楼层旁的 ☆ 即可收藏。';
+        list.append(createElement('p', 'fm-hint', message));
+    }
     root.querySelector('#fm-page').textContent = (recordsPage + 1) + ' / ' + pageCount;
     root.querySelector('#fm-prev-page').disabled = recordsPage === 0;
     root.querySelector('#fm-next-page').disabled = recordsPage + 1 >= pageCount;
@@ -839,10 +861,18 @@ async function initialize() {
     }));
     root.querySelector('#fm-record-search').addEventListener('input', () => {
         searchResultsPage = 0;
-        lockedRecordPages.search = 0;
+        for (const pages of Object.values(filteredRecordPages)) pages.search = 0;
         renderRecords(true);
     });
-    root.querySelector('#fm-record-locked-only').addEventListener('change', () => renderRecords(true));
+    const filters = root.querySelectorAll('.fm-record-filters input[type="checkbox"]');
+    for (const checkbox of filters) {
+        checkbox.addEventListener('change', () => {
+            if (checkbox.checked) {
+                for (const other of filters) if (other !== checkbox) other.checked = false;
+            }
+            renderRecords(true);
+        });
+    }
     root.querySelector('#fm-prev-page').addEventListener('click', () => renderRecords(true, -1));
     root.querySelector('#fm-next-page').addEventListener('click', () => renderRecords(true, 1));
     const { eventSource, eventTypes } = ctx;

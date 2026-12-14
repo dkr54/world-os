@@ -418,7 +418,7 @@ try {
             next(); next();
             assert(page() === '3 / 3', 'ordinary page not ready');
             checkbox.click();
-            assert(page() === '1 / 2' && !list.querySelector('[aria-pressed="false"]'), 'filter included an unlocked floor');
+            assert(page() === '1 / 2' && !list.querySelector('.fm-record-lock[aria-pressed="false"]'), 'filter included an unlocked floor');
             next();
             assert(list.querySelector('.fm-record').dataset.recordId === 'filter-24', 'wrong last locked page');
             checkbox.click();
@@ -439,6 +439,62 @@ try {
             assert(!ctx.chatMetadata[MODULE_KEY].records[24].locked, 'last result still locked');
             checkbox.click();
             assert(page() === '3 / 3', 'unlocking in filtered mode changed the ordinary page');
+        } finally {
+            ctx = original;
+            emit('CHAT_CHANGED');
+        }
+    });
+    await check('收藏可查无总结楼层，独立分页，与锁定筛选互斥且不改变召回', async () => {
+        const original = ctx;
+        const chat = Array.from({ length:25 }, (_, i) => ({
+            name:'向导', mes:i === 0 ? '本楼没有总结' : '<summary>沿途见闻 ' + (i + 1) + '</summary>',
+        })).concat({ name:'旅行者', is_user:true, mes:'继续走' });
+        const config = { ...original.extensionSettings[MODULE_KEY], recallCount:1, vectorEnabled:false, keywordEnabled:false };
+        const list = document.querySelector('#fm-records');
+        const favorites = document.querySelector('#fm-record-favorites-only');
+        const locks = document.querySelector('#fm-record-locked-only');
+        const search = document.querySelector('#fm-record-search');
+        const filter = value => { search.value = value; search.dispatchEvent(new Event('input')); };
+        const next = () => document.querySelector('#fm-next-page').click();
+        const page = () => document.querySelector('#fm-page').textContent;
+        let persisted;
+        try {
+            ctx = { ...original, chat, chatId:'favorites-test', chatMetadata:{},
+                extensionSettings:{ ...original.extensionSettings, [MODULE_KEY]:config },
+                saveMetadata:async () => { persisted = structuredClone(ctx.chatMetadata); },
+            };
+            emit('CHAT_CHANGED');
+            const baseline = await generate();
+            const records = ctx.chatMetadata[MODULE_KEY].records;
+            for (const record of records.slice(0,12)) record.favorite = true;
+            records[23].keywords = ['同一信物'];
+            records[24].keywords = ['同一信物'];
+            records[24].locked = true;
+            next(); next();
+            const star = list.querySelector('.fm-record-favorite');
+            star.click();
+            assert(star.getAttribute('aria-pressed') === 'true', 'favorite state did not toggle');
+            await waitFor(() => persisted?.[MODULE_KEY].records[24].favorite, 'favorite save');
+            ctx.chatMetadata = structuredClone(persisted); emit('CHAT_LOADED');
+            assert(JSON.stringify(await generate()) === JSON.stringify(baseline), 'favorites changed the prompt');
+            assert(list.querySelector('.fm-record-favorite').getAttribute('aria-pressed') === 'true', 'favorite lost on reload');
+            locks.click(); favorites.click();
+            assert(favorites.checked && !locks.checked && page() === '1 / 2', 'favorites did not replace lock filter');
+            assert(list.querySelector('.fm-record').dataset.recordId === records[0].id, 'favorite without summary missing');
+            next();
+            filter('同一信物');
+            assert(list.querySelectorAll('.fm-record').length === 1 && list.querySelector('.fm-record').dataset.recordId === records[24].id, 'favorite keyword search did not intersect');
+            filter('');
+            locks.click();
+            assert(locks.checked && !favorites.checked && page() === '1 / 1', 'lock filter did not replace favorites');
+            favorites.click();
+            assert(page() === '2 / 2', 'favorite page lost when switching modes');
+            list.querySelector('.fm-record-favorite').click();
+            assert(page() === '1 / 1' && list.querySelectorAll('.fm-record').length === 12, 'unfavoriting did not remove the empty page');
+            await waitFor(() => !persisted[MODULE_KEY].records[24].favorite, 'unfavorite save');
+            assert(persisted[MODULE_KEY].records[24].locked === true, 'unfavoriting removed the lock');
+            favorites.click();
+            assert(page() === '3 / 3', 'favorites changed the ordinary page');
         } finally {
             ctx = original;
             emit('CHAT_CHANGED');

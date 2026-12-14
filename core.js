@@ -311,6 +311,7 @@ export function reconcileRecords(floors, previous, extracted, signature) {
         if (['manual', 'ai'].includes(prior?.keywordSource)) record.keywordSource = prior.keywordSource;
         if (typeof prior?.keywordSummaryHash === 'string') record.keywordSummaryHash = prior.keywordSummaryHash;
         if (prior?.locked === true) record.locked = true;
+        if (prior?.favorite === true) record.favorite = true;
         return record;
     });
 }
