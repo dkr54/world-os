@@ -16,6 +16,45 @@ const response = (content = JSON.stringify(result), finish_reason = 'stop') => (
     ok: true, json: async () => ({ choices: [{ finish_reason, message: { content } }] }),
 });
 
+test('关键词语法报错保留返回原文，脱敏片段定位去掉外层包裹后的位置 72', async () => {
+    const prefix = '{"items":[{"floor":1,"keywords":["星钥"]},{"floor":2,"keywords"'.padEnd(71);
+    const content = '<think>独立测试</think>\n' + prefix + '；["私密甲","private-123"]}]}';
+    let reply, metrics, calls = 0;
+    await assert.rejects(requestAIKeywords(records, config, 'key-for-test', {
+        fetchImpl: async () => {
+            calls++;
+            return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop',
+                message: { content, reasoning_content: 'hidden-test' } }] }) };
+        },
+        onResponse: value => { reply = value; },
+        onMetrics: value => { metrics = value; },
+    }), /字段冒号缺失.*位置 72.*未写入/);
+    assert.equal(calls, 1);
+    assert.equal(reply.content, content);
+    assert.equal(reply.finishReason, 'stop');
+    assert.match(reply.fragment, /位置 72/);
+    assert.match(reply.fragment, /"keywords"\s*⟦此处⟧；\["…","…"\]/);
+    assert.doesNotMatch(reply.fragment, /星钥|私密甲|private|123|独立测试/);
+    assert.doesNotMatch(JSON.stringify(metrics), /星钥|私密甲|private|独立测试/);
+    assert.doesNotMatch(JSON.stringify({ reply, metrics }), /hidden-test|key-for-test|青石镇/);
+});
+
+test('关键词返回预览限制长度，保留截断证据，HTTP 错误不展示服务端原文', async () => {
+    let reply;
+    const onResponse = value => { reply = value; };
+    await assert.rejects(requestAIKeywords(records, config, 'key-for-test', {
+        onResponse, fetchImpl: async () => response('key-for-test' + 'x'.repeat(70000), 'length'),
+    }), /截断/);
+    assert.equal(reply.finishReason, 'length');
+    assert.equal(reply.truncated, true);
+    assert.ok(reply.content.length < 66000);
+    assert.doesNotMatch(reply.content, /key-for-test/);
+    await assert.rejects(requestAIKeywords(records, config, '', {
+        onResponse, fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({ content: 'private' }) }),
+    }), /503/);
+    assert.deepEqual(reply, { content: '', finishReason: '', fragment: '', truncated: false });
+});
+
 test('关键词设置向旧配置补全；自动提取默认关闭，验证预设与采样参数', () => {
     assert.equal(DEFAULT_SETTINGS.aiKeywordAuto, false);
     assert.equal(normalizeSettings({ model: 'legacy' }).aiKeywordBatchSize, 8);

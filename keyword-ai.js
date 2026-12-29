@@ -82,11 +82,14 @@ export function keywordMessages(records, settings, names = {}) {
     return messages;
 }
 
-export function parseKeywordResponse(content, records, limit, { onRepair = () => {} } = {}) {
+export function parseKeywordResponse(content, records, limit, { onRepair = () => {}, onSyntaxError } = {}) {
     if (typeof content !== 'string') throw new Error('AI 关键词接口未返回文本内容。');
     let parsed, repairs;
     try { ({ value: parsed, repairs } = parseKeywordJSON(content)); }
-    catch (error) { throw new Error('AI 关键词 JSON 无法可靠修复：' + error.message + '。本批未写入。'); }
+    catch (error) {
+        onSyntaxError?.(error.syntaxFragment);
+        throw new Error('AI 关键词 JSON 无法可靠修复：' + error.message + '。本批未写入。');
+    }
     const notes = new Set(repairs);
     let items = Array.isArray(parsed) ? parsed : parsed?.items;
     if (!Array.isArray(parsed) && parsed && !Object.hasOwn(parsed, 'items')
@@ -125,7 +128,7 @@ export function parseKeywordResponse(content, records, limit, { onRepair = () =>
 }
 
 export async function requestAIKeywords(records, settings, apiKey, {
-    names, onMetrics = () => {}, runner, ...options
+    names, onMetrics = () => {}, onResponse, runner, ...options
 } = {}) {
     if (!records.length) return [];
     const model = String(settings.aiKeywordModel ?? '').trim();
@@ -138,7 +141,7 @@ export async function requestAIKeywords(records, settings, apiKey, {
         ...(settings.aiKeywordJsonMode ? { response_format: { type: 'json_object' } } : {}),
     };
     const started = performance.now();
-    let response, receivedAt;
+    let response, receivedAt, fragment;
     let jsonRepairs = [];
     try {
         response = await requestApiJson(chatCompletionsUrl(settings.aiKeywordEndpoint),
@@ -149,12 +152,25 @@ export async function requestAIKeywords(records, settings, apiKey, {
         }
         const suggestions = parseKeywordResponse(response?.choices?.[0]?.message?.content, records, Infinity, {
             onRepair: repairs => { jsonRepairs = repairs; },
+            onSyntaxError: value => { fragment = value; },
         });
         return await cleanAIKeywords(suggestions, settings, names, { signal: options.signal, runner });
     } finally {
         const ended = performance.now();
         const usage = response?.usage;
-        const message = response?.choices?.[0]?.message;
+        const choice = response?.choices?.[0];
+        const message = choice?.message;
+        if (onResponse && !options.signal?.aborted) {
+            const content = typeof message?.content === 'string' ? message.content : '';
+            const limit = 65536;
+            const preview = content.slice(0, limit);
+            onResponse({
+                content: apiKey ? preview.replaceAll(apiKey, '[密钥已隐藏]') : preview,
+                truncated: content.length > limit,
+                finishReason: typeof choice?.finish_reason === 'string' ? choice.finish_reason.slice(0, 64) : '',
+                fragment: fragment ?? '',
+            });
+        }
         onMetrics({
             floors: records.length,
             inputChars: body.messages.reduce((total, message) => total + message.content.length, 0),

@@ -45,6 +45,7 @@ let searchResultsPage = 0;
 const filteredRecordPages = {
     locked: { browse: 0, search: 0 },
     favorite: { browse: 0, search: 0 },
+    both: { browse: 0, search: 0 },
 };
 let revision = 0;
 let syncQueue = Promise.resolve();
@@ -457,7 +458,7 @@ function setupModelPicker({ prefix, panelId, endpoint, key, model, timeout, labe
     });
 }
 
-function recordMarkButton(record, field, currentScope, activeFilter) {
+function recordMarkButton(record, field, currentScope, requiredMarks) {
     const isLock = field === 'locked';
     const label = isLock ? '锁定' : '收藏';
     const button = createElement('button', 'menu_button ' + (isLock ? 'fm-record-lock' : 'fm-record-favorite'));
@@ -489,7 +490,7 @@ function recordMarkButton(record, field, currentScope, activeFilter) {
         showMark(active);
         try {
             const saving = saveRecords(allRecords.map(item => item === current ? updated : item), ctx);
-            if (activeFilter === field) renderRecords(true);
+            if (requiredMarks.includes(field)) renderRecords(true);
             await saving;
             if (currentScope !== scopeOf() || records().find(item => item.id === record.id) !== updated) return;
             const action = active ? label : (isLock ? '解锁' : '取消收藏');
@@ -524,8 +525,9 @@ function renderRecords(force = false, pageDelta = 0) {
         }
     }
     const search = searchInput.value.toLocaleLowerCase();
-    const activeFilter = filters.querySelector('input:checked')?.value;
-    const filtered = all.filter(record => (!activeFilter || record[activeFilter] === true)
+    const requiredMarks = Array.from(filters.querySelectorAll('input:checked'), checkbox => checkbox.value);
+    const activeFilter = requiredMarks.length === 2 ? 'both' : requiredMarks[0];
+    const filtered = all.filter(record => requiredMarks.every(field => record[field] === true)
         && [String(record.floor), summaryOf(record), ...(record.keywords ?? [])]
             .some(value => value.toLocaleLowerCase().includes(search)));
     const pageSize = 12;
@@ -548,8 +550,8 @@ function renderRecords(force = false, pageDelta = 0) {
         const head = createElement('div', 'fm-record-head');
         head.append(createElement('strong', '', '第 ' + record.floor + ' 楼 · ' + record.name));
         const marks = createElement('div', 'fm-record-marks');
-        marks.append(recordMarkButton(record, 'favorite', currentScope, activeFilter),
-            recordMarkButton(record, 'locked', currentScope, activeFilter));
+        marks.append(recordMarkButton(record, 'favorite', currentScope, requiredMarks),
+            recordMarkButton(record, 'locked', currentScope, requiredMarks));
         head.append(marks);
         card.append(head);
         const summary = appendField(card, '总结', summaryOf(record), 'summary', true);
@@ -606,6 +608,7 @@ function renderRecords(force = false, pageDelta = 0) {
         let message = '没有匹配的楼层。打开聊天后点击“提取／刷新本聊天总结”。';
         if (activeFilter === 'locked') message = '没有匹配的已锁定楼层。';
         if (activeFilter === 'favorite') message = search ? '没有匹配的收藏楼层。' : '点击楼层旁的 ☆ 即可收藏。';
+        if (activeFilter === 'both') message = '没有匹配的同时锁定并收藏的楼层。';
         list.append(createElement('p', 'fm-hint', message));
     }
     root.querySelector('#fm-page').textContent = (recordsPage + 1) + ' / ' + pageCount;
@@ -629,6 +632,50 @@ function renderAIMetrics(metrics) {
     root.querySelector('#fm-ai-diagnostics').textContent = lines.join('\n');
 }
 
+function renderKeywordResponse(reply, batchLabel) {
+    const info = [];
+    if (reply) {
+        info.push(batchLabel);
+        if (reply.finishReason) info.push('finish_reason = ' + reply.finishReason);
+        if (!reply.content) info.push('未收到可显示的文本');
+        if (reply.truncated) info.push('仅显示并复制前 65,536 个字符');
+    }
+    root.querySelector('#fm-ai-response-meta').textContent = info.join(' · ') || '暂无返回。';
+    root.querySelector('#fm-ai-response-content').value = reply?.content ?? '';
+    root.querySelector('#fm-ai-response-copy').disabled = !reply?.content;
+    root.querySelector('#fm-ai-response-fragment').value = reply?.fragment ?? '';
+    root.querySelector('#fm-ai-fragment-panel').hidden = !reply?.fragment;
+    root.querySelector('#fm-ai-response-status').textContent = '';
+    if (!reply) root.querySelector('#fm-ai-response').open = false;
+}
+
+async function copyKeywordResponse(selector) {
+    const field = root.querySelector(selector);
+    const text = field.value;
+    if (!text) return;
+    const hint = root.querySelector('#fm-ai-response-status');
+    try {
+        await navigator.clipboard.writeText(text);
+        if (field.value === text) hint.textContent = '已复制。';
+    } catch {
+        if (field.value !== text) return;
+        field.focus();
+        field.select();
+        hint.textContent = '无法自动复制，请长按选中的文字复制。';
+    }
+}
+
+function requestKeywordBatch(batch, config, signal, label) {
+    const scope = scopeOf();
+    const expectedRevision = revision;
+    const current = () => !signal.aborted && expectedRevision === revision && scope === scopeOf();
+    return requestAIKeywords(batch, config, aiKeywordKey(config), {
+        signal, names: { char: context().name2, user: context().name1 },
+        onResponse: reply => { if (current()) renderKeywordResponse(reply, label); },
+        onMetrics: metrics => { if (current()) renderAIMetrics(metrics); },
+    });
+}
+
 async function generateKeywords(targets, config, signal, expectedRevision, scope) {
     let done = 0;
     const chatSnapshot = chatFingerprint(context().chat);
@@ -646,12 +693,7 @@ async function generateKeywords(targets, config, signal, expectedRevision, scope
             }, 1000);
             let suggestions;
             try {
-                suggestions = await requestAIKeywords(batch, config, aiKeywordKey(config), {
-                    signal, names: { char: context().name2, user: context().name1 },
-                    onMetrics: metrics => {
-                        if (!signal.aborted && expectedRevision === revision && scope === scopeOf()) renderAIMetrics(metrics);
-                    },
-                });
+                suggestions = await requestKeywordBatch(batch, config, signal, '第 ' + batch.map(record => record.floor).join('、') + ' 楼');
             } finally { clearInterval(ticker); }
             ensureCurrent(expectedRevision, scope, signal);
             if (chatFingerprint(context().chat) !== chatSnapshot) {
@@ -737,6 +779,7 @@ async function initialize() {
     document.addEventListener(WORLD_EVENT, event => {
         invalidate(); pendingAutoMessages.clear(); cancelModelLoad();
         floatingWindow.setWorldEnabled(worldEnabled(context()));
+        if (event.detail?.kind === 'restore' || !worldEnabled(context())) renderKeywordResponse();
         if (event.detail?.kind === 'restore') { fillForm(); renderRecords(true); root.querySelector('#fm-preview-output').textContent = ''; }
         if (event.detail?.kind !== 'before-restore') scheduleSync();
     });
@@ -779,12 +822,12 @@ async function initialize() {
         for (const message of structuredClone(DEFAULT_KEYWORD_PROMPTS)) addKeywordPrompt(message);
         status('已恢复关键词内置预设，保存设置后生效。');
     });
+    root.querySelector('#fm-ai-response-copy').addEventListener('click', () => copyKeywordResponse('#fm-ai-response-content'));
+    root.querySelector('#fm-ai-fragment-copy').addEventListener('click', () => copyKeywordResponse('#fm-ai-response-fragment'));
+    root.querySelector('#fm-ai-response-clear').addEventListener('click', () => renderKeywordResponse());
     root.querySelector('#fm-ai-test').addEventListener('click', () => runAction(async signal => {
-        const config = settings();
-        const result = await requestAIKeywords([{ id: 'test', floor: 1, extracted: '示例角色甲在青石镇北门与苏岚会合。' }],
-            config, aiKeywordKey(config), { signal, names: { char: context().name2, user: context().name1 },
-                onMetrics: metrics => { if (!signal.aborted) renderAIMetrics(metrics); },
-            });
+        const result = await requestKeywordBatch([{ id: 'test', floor: 1, extracted: '示例角色甲在青石镇北门与苏岚会合。' }],
+            settings(), signal, '接口测试');
         status('AI 关键词接口测试成功：' + (result[0].keywords.join(',') || '（模型未提取到关键词）') + '。测试结果未写入聊天。');
     }));
     root.querySelector('#fm-ai-generate').addEventListener('click', () => runAction(async signal => {
@@ -866,12 +909,7 @@ async function initialize() {
     });
     const filters = root.querySelectorAll('.fm-record-filters input[type="checkbox"]');
     for (const checkbox of filters) {
-        checkbox.addEventListener('change', () => {
-            if (checkbox.checked) {
-                for (const other of filters) if (other !== checkbox) other.checked = false;
-            }
-            renderRecords(true);
-        });
+        checkbox.addEventListener('change', () => renderRecords(true));
     }
     root.querySelector('#fm-prev-page').addEventListener('click', () => renderRecords(true, -1));
     root.querySelector('#fm-next-page').addEventListener('click', () => renderRecords(true, 1));
@@ -898,6 +936,7 @@ async function initialize() {
                 hostGenerating = false;
                 root.querySelector('#fm-preview-output').textContent = '';
                 root.querySelector('#fm-ai-diagnostics').textContent = '';
+                renderKeywordResponse();
                 renderRecords(true);
             }
             scheduleSync();

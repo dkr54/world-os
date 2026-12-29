@@ -18,7 +18,15 @@ class JsonReader {
         this.values = 0;
         this.closers = [];
     }
-    fail(reason) { throw new Error(reason + '（位置 ' + (this.index + 1) + '）'); }
+    fail(reason) {
+        const error = new Error(reason + '（位置 ' + (this.index + 1) + '）');
+        // Use the actual parser buffer: removing fences or decoding JSON can shift offsets.
+        const mask = text => text.replace(/[^ \t\r\n{}\[\]:,;=，；：｛｝［］"'“”‘’\\]+/gu,
+            token => ['items', 'floor', 'keywords'].includes(token) ? token : '…');
+        error.syntaxFragment = error.message + '\n' + mask(this.text.slice(Math.max(0, this.index - 64), this.index))
+            + '⟦此处⟧' + mask(this.text.slice(this.index, this.index + 64));
+        throw error;
+    }
     peek() { return structural(this.text[this.index]); }
     take() {
         const char = this.text[this.index++];

@@ -411,6 +411,7 @@ try {
         const records = Array.from({length:32}, (_, i) => ({
             id:'filter-' + i, floor:i + 1, name:'向导', extracted:i === 31 ? '未锁线索' : '共同线索',
             locked:i % 2 === 0 && i <= 24,
+            favorite:i <= 24,
         }));
         try {
             ctx = { ...original, chatId:'locked-filter-test', chatMetadata:{ [MODULE_KEY]:{schema:1, records} }, saveMetadata:async () => {} };
@@ -419,6 +420,18 @@ try {
             assert(page() === '3 / 3', 'ordinary page not ready');
             checkbox.click();
             assert(page() === '1 / 2' && !list.querySelector('.fm-record-lock[aria-pressed="false"]'), 'filter included an unlocked floor');
+            const favorites = document.querySelector('#fm-record-favorites-only');
+            favorites.click(); next();
+            filter('共同线索');
+            assert(page() === '1 / 2', 'intersection search borrowed the browse page');
+            next(); favorites.click();
+            assert(page() === '1 / 2', 'intersection search changed the locked search page');
+            favorites.click();
+            assert(page() === '2 / 2', 'intersection search page lost when toggling a filter');
+            filter('');
+            assert(page() === '2 / 2', 'intersection browse page lost after search');
+            favorites.click();
+            assert(page() === '1 / 2', 'intersection browse changed the locked-only page');
             next();
             assert(list.querySelector('.fm-record').dataset.recordId === 'filter-24', 'wrong last locked page');
             checkbox.click();
@@ -444,7 +457,7 @@ try {
             emit('CHAT_CHANGED');
         }
     });
-    await check('收藏可查无总结楼层，独立分页，与锁定筛选互斥且不改变召回', async () => {
+    await check('收藏可查无总结楼层，与锁定筛选取交集且不改变召回', async () => {
         const original = ctx;
         const chat = Array.from({ length:25 }, (_, i) => ({
             name:'向导', mes:i === 0 ? '本楼没有总结' : '<summary>沿途见闻 ' + (i + 1) + '</summary>',
@@ -478,21 +491,28 @@ try {
             ctx.chatMetadata = structuredClone(persisted); emit('CHAT_LOADED');
             assert(JSON.stringify(await generate()) === JSON.stringify(baseline), 'favorites changed the prompt');
             assert(list.querySelector('.fm-record-favorite').getAttribute('aria-pressed') === 'true', 'favorite lost on reload');
-            locks.click(); favorites.click();
-            assert(favorites.checked && !locks.checked && page() === '1 / 2', 'favorites did not replace lock filter');
+            favorites.click();
+            assert(favorites.checked && !locks.checked && page() === '1 / 2', 'favorite filter missing');
             assert(list.querySelector('.fm-record').dataset.recordId === records[0].id, 'favorite without summary missing');
             next();
             filter('同一信物');
             assert(list.querySelectorAll('.fm-record').length === 1 && list.querySelector('.fm-record').dataset.recordId === records[24].id, 'favorite keyword search did not intersect');
             filter('');
             locks.click();
-            assert(locks.checked && !favorites.checked && page() === '1 / 1', 'lock filter did not replace favorites');
-            favorites.click();
-            assert(page() === '2 / 2', 'favorite page lost when switching modes');
+            assert(locks.checked && favorites.checked && page() === '1 / 1', 'checkboxes did not stay independent');
+            assert(list.querySelectorAll('.fm-record').length === 1 && list.querySelector('.fm-record').dataset.recordId === records[24].id, 'intersection included a floor missing a mark');
             list.querySelector('.fm-record-favorite').click();
-            assert(page() === '1 / 1' && list.querySelectorAll('.fm-record').length === 12, 'unfavoriting did not remove the empty page');
+            assert(!list.querySelector('.fm-record'), 'unfavoriting did not remove the last item from the intersection');
             await waitFor(() => !persisted[MODULE_KEY].records[24].favorite, 'unfavorite save');
             assert(persisted[MODULE_KEY].records[24].locked === true, 'unfavoriting removed the lock');
+            favorites.click();
+            assert(locks.checked && !favorites.checked && list.querySelector('.fm-record').dataset.recordId === records[24].id, 'lock-only mode did not return');
+            list.querySelector('.fm-record-favorite').click();
+            favorites.click();
+            list.querySelector('.fm-record-lock').click();
+            assert(!list.querySelector('.fm-record'), 'unlocking did not empty the intersection');
+            locks.click();
+            assert(favorites.checked && page() === '2 / 2' && list.querySelector('.fm-record').dataset.recordId === records[24].id, 'favorite-only page or mark lost');
             favorites.click();
             assert(page() === '3 / 3', 'favorites changed the ordinary page');
         } finally {
@@ -927,6 +947,8 @@ try {
     });
     await check('AI 接口测试发送已保存预设和参数，测试关键词不写入聊天', async () => {
         const before = JSON.stringify(ctx.chatMetadata);
+        const responsePanel = document.querySelector('#fm-ai-response');
+        assert(responsePanel.tagName === 'DETAILS' && !responsePanel.open, 'response panel must start collapsed');
         document.querySelector('#fm-ai-test').click();
         await waitFor(() => document.querySelector('#fm-status').textContent.includes('AI 关键词接口测试成功'), 'AI connection test');
         assert(JSON.stringify(ctx.chatMetadata) === before, 'connection test altered actual records');
@@ -937,8 +959,51 @@ try {
         assert(call.messages.map(message => message.role).join(',') === 'system,assistant,user', 'preset roles not used');
         assert(!JSON.stringify(call).includes('browser-test-only-key'), 'embedding key leaked to AI request');
         assert(document.querySelector('#fm-status').textContent.includes('人物1,地点1,12，12'), 'AI keyword cleanup did not apply to connection test');
+        const raw = JSON.parse(document.querySelector('#fm-ai-response-content').value);
+        assert(raw.items[0].keywords.includes('{{user}}'), 'connection test did not expose original model content');
         const diagnostics = document.querySelector('#fm-ai-diagnostics').textContent;
         assert(diagnostics.includes('接口往返') && diagnostics.includes('本地解析清洗') && diagnostics.includes('思考 0'), 'timing/token statistics missing');
+    });
+    await check('AI 返回面板保留原文、提供脱敏错误片段，可分别复制和清空', async () => {
+        const cfg = ctx.extensionSettings[MODULE_KEY], previousEndpoint = cfg.aiKeywordEndpoint;
+        const panel = document.querySelector('#fm-ai-response');
+        const content = panel.querySelector('#fm-ai-response-content'), fragment = panel.querySelector('#fm-ai-response-fragment');
+        const meta = panel.querySelector('#fm-ai-response-meta'), status = document.querySelector('#fm-status');
+        const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        const copied = [];
+        try {
+            cfg.aiKeywordEndpoint = location.origin + '/malformed-keywords/v1';
+            const before = JSON.stringify(ctx.chatMetadata), count = (await state()).keywordCalls.length;
+            document.querySelector('#fm-ai-generate').click();
+            await waitFor(() => status.textContent.includes('字段冒号缺失') && status.textContent.includes('位置 72'), 'malformed keyword batch');
+            assert(JSON.stringify(ctx.chatMetadata) === before, 'malformed batch changed records');
+            assert((await state()).keywordCalls.length === count + 1, 'malformed batch retried');
+            panel.open = true;
+            assert(content.readOnly && fragment.readOnly && !panel.querySelector('#fm-ai-fragment-panel').hidden, 'response fields unavailable or editable');
+            assert(meta.textContent.includes('1、2、3') && meta.textContent.includes('finish_reason') && meta.textContent.includes('stop'), 'response batch metadata missing');
+            assert(content.value.includes('<b data-probe>虚构密词</b>') && content.value.endsWith('?"虚构尾部"}]}')
+                && !content.value.includes('separate-reasoning-fixture') && !panel.querySelector('[data-probe]'), 'raw message altered or rendered as HTML');
+            assert(fragment.value.includes('位置 72') && fragment.value.includes('[')
+                && !/虚构密词|私有字段|虚构尾部|data-probe|separate-reasoning-fixture/.test(fragment.value), 'unsafe or missing error fragment');
+            Object.defineProperty(navigator, 'clipboard', { configurable:true, value:{ writeText:async value => copied.push(value) } });
+            panel.querySelector('#fm-ai-response-copy').click();
+            panel.querySelector('#fm-ai-fragment-copy').click();
+            await waitFor(() => copied.length === 2, 'copy response and fragment');
+            assert(copied[0] === content.value && copied[1] === fragment.value, 'wrong clipboard contents');
+            cfg.aiKeywordEndpoint = location.origin + '/unavailable-keywords/v1';
+            document.querySelector('#fm-ai-test').click();
+            await waitFor(() => status.textContent.includes('503'), 'provider unavailable');
+            assert(!content.value && !fragment.value && !meta.textContent.includes('stop'), 'previous response remained after HTTP failure');
+            cfg.aiKeywordEndpoint = previousEndpoint;
+            document.querySelector('#fm-ai-test').click();
+            await waitFor(() => content.value && status.textContent.includes('AI 关键词接口测试成功'), 'response before clear');
+            panel.querySelector('#fm-ai-response-clear').click();
+            assert(!content.value && !fragment.value && !meta.textContent.includes('stop'), 'clear left stale content');
+        } finally {
+            cfg.aiKeywordEndpoint = previousEndpoint;
+            if (previousClipboard) Object.defineProperty(navigator, 'clipboard', previousClipboard);
+            else delete navigator.clipboard;
+        }
     });
     await check('AI 一键分批处理全聊天总结，保留手动关键词，结果可直接编辑和召回', async () => {
         document.querySelector('#fm-record-search').value = '';
@@ -953,6 +1018,7 @@ try {
         await waitFor(() => document.querySelector('#fm-status').textContent.includes('AI 关键词已保存：7 / 7'), 'all missing summaries processed');
         const calls = (await state()).keywordCalls.slice(before);
         assert(calls.length === 3, 'wrong number of AI batches');
+        assert(JSON.parse(document.querySelector('#fm-ai-response-content').value).items.map(item => item.floor).join(',') === '8', 'viewer did not retain just the last batch');
         assert(ctx.chatMetadata[MODULE_KEY].records[0].keywordText === '手动保留', 'manual keyword overwritten');
         assert(ctx.chatMetadata[MODULE_KEY].records.slice(1).every(record => record.keywordSource === 'ai' && record.keywords.includes('12，12')), 'AI keywords not mapped to records');
         assert(ctx.chatMetadata[MODULE_KEY].records[7].keywordText.includes('地点8'), 'recent floors were omitted from batch operation');
@@ -1064,6 +1130,7 @@ try {
         await waitFor(() => ctx.chatMetadata[MODULE_KEY].records[8]?.keywordSource === 'ai', 'automatic keywords');
         assert((await state()).keywordCalls.length === before + 1, 'auto extraction scanned whole history');
         assert(ctx.chatMetadata[MODULE_KEY].records[8].keywords.includes('人物9'), 'new reply keywords missing');
+        assert(JSON.parse(document.querySelector('#fm-ai-response-content').value).items[0].floor === 9, 'automatic extraction missing from response viewer');
         emit('MESSAGE_RECEIVED', ctx.chat.length - 1);
         emit('CHARACTER_MESSAGE_RENDERED', ctx.chat.length - 1);
         emit('GENERATION_ENDED');
@@ -1101,7 +1168,11 @@ try {
         await waitFor(async () => (await state()).keywordCalls.length > before, 'AI request before chat switch');
         ctx = { ...ctx, chatId:'ai-next-chat', chatMetadata:{}, chat:[{ name:'向导', mes:'<summary>新聊天自己的总结</summary>' }] };
         emit('CHAT_CHANGED');
+        const noOldResponse = () => !document.querySelector('#fm-ai-response-content').value
+            && !document.querySelector('#fm-ai-response-fragment').value && !document.querySelector('#fm-ai-response-meta').textContent.includes('stop');
+        assert(noOldResponse(), 'switching chats left details of prior chat on screen');
         await delay(2000);
+        assert(noOldResponse(), 'late response appeared in new chat');
         const records = ctx.chatMetadata[MODULE_KEY]?.records;
         assert(records?.length === 1 && records[0].extracted === '新聊天自己的总结' && !records[0].keywords, 'old AI result contaminated new chat');
     });

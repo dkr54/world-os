@@ -73,6 +73,15 @@ const server = createServer(async (request, response) => {
                 response.end(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({operations})+'}'}}]}));return;
             }
             keywordCalls.push({ path:url.pathname, ...parsed, authorization:request.headers.authorization });
+            if (url.pathname.startsWith('/malformed-keywords/')) {
+                const content = '{"items":[{"floor":1,"keywords":["<b data-probe>虚构密词</b>"],"私有字段"'.padEnd(71) + '?"虚构尾部"}]}';
+                response.writeHead(200, { 'Content-Type':'application/json' });
+                response.end(JSON.stringify({ choices:[{ finish_reason:'stop', message:{ content, reasoning_content:'separate-reasoning-fixture' } }] }));
+                return;
+            }
+            if (url.pathname.startsWith('/unavailable-keywords/')) {
+                response.writeHead(503); response.end('{}'); return;
+            }
             if (url.pathname.startsWith('/partial-keywords/') && keywordCalls.filter(call => call.path === url.pathname).length === 2) {
                 response.writeHead(503); response.end('{}'); return;
             }

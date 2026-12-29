@@ -183,6 +183,21 @@
             <button class="menu_button" type="button" id="fm-ai-generate">AI 一键设置本聊天关键词</button>
           </div>
           <p id="fm-ai-diagnostics" class="fm-hint fm-diagnostics" role="status" aria-live="polite"></p>
+          <details id="fm-ai-response">
+            <summary>最近一次 LLM API 返回</summary>
+            <p id="fm-ai-response-meta" class="fm-hint">暂无返回。</p>
+            <div id="fm-ai-fragment-panel" hidden>
+              <label>报错附近的脱敏片段<textarea id="fm-ai-response-fragment" class="text_pole fm-code" rows="4" readonly autocomplete="off" spellcheck="false"></textarea></label>
+              <button class="menu_button" type="button" id="fm-ai-fragment-copy">复制脱敏片段</button>
+            </div>
+            <label>返回原文 · message.content<textarea id="fm-ai-response-content" class="text_pole fm-code" rows="7" readonly autocomplete="off" spellcheck="false" placeholder="运行关键词提取或接口测试后在这里查看"></textarea></label>
+            <p class="fm-hint">仅保留当前聊天最近一批的返回，切换聊天或刷新后清空。原文可能含私人信息，排查格式问题时优先分享脱敏片段。</p>
+            <div class="fm-actions">
+              <button class="menu_button" type="button" id="fm-ai-response-copy" disabled>复制原文</button>
+              <button class="menu_button" type="button" id="fm-ai-response-clear">清空返回</button>
+            </div>
+            <p id="fm-ai-response-status" class="fm-hint" role="status"></p>
+          </details>
           <p class="fm-hint">先保存设置再运行。手动清空过、或之前 AI 返回空词的楼层，也会在一键补空时处理。每批完成后保存，可用下方“取消当前操作”停止；已完成的楼层会保留。之后仍可直接修改每楼关键词。</p>
         </details>
         <button class="menu_button fm-primary" type="submit">保存设置</button>
