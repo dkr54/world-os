@@ -119,6 +119,14 @@ class JsonReader {
                 if (this.finished(close)) return result;
                 if (this.peek() === ',') {
                     this.take(); this.skip();
+                    if (object && this.closers.at(-2) === ']' && Object.hasOwn(result, 'floor') && Array.isArray(result.keywords)) {
+                        const boundary = /^"\s*\}(?=\s*,\s*\{\s*"floor"\s*:)/.exec(this.text.slice(this.index));
+                        if (boundary) {
+                            this.index += boundary[0].length;
+                            this.repairs.add('移除楼层之间多余的逗号和引号');
+                            return result;
+                        }
+                    }
                     if (this.peek() === close) {
                         this.take(); this.repairs.add('移除尾逗号'); return result;
                     }

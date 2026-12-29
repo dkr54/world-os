@@ -1075,7 +1075,7 @@ try {
         assert([4, 6].every(floor => JSON.stringify(next[floor - 1]) === JSON.stringify(beforeRecords[floor - 1])), 'existing keywords were overwritten');
         cfg.aiKeywordEndpoint = previousEndpoint;
     });
-    await check('JSON 本地修复后清洗并保存、显示处理说明；缺楼仍拒绝整批写入', async () => {
+    await check('楼层间多余引号在本地修复，保留返回原文并清洗保存，缺楼仍拒绝整批写入', async () => {
         const cfg = ctx.extensionSettings[MODULE_KEY];
         const previousEndpoint = cfg.aiKeywordEndpoint;
         cfg.aiKeywordEndpoint = location.origin + '/repair-keywords/v1';
@@ -1089,10 +1089,12 @@ try {
         document.querySelector('#fm-ai-generate').click();
         await waitFor(() => document.querySelector('#fm-status').textContent.includes('AI 关键词已保存：3 / 3'), 'repaired batch saved');
         assert((await state()).keywordCalls.length === before + 1, 'repair requested AI again');
+        assert(document.querySelector('#fm-ai-response-content').value.includes('],"},{"floor":"4"'), 'repair replaced original response text');
+        assert(!document.querySelector('#fm-ai-response-fragment').value, 'successful repair left an error fragment');
         const next = ctx.chatMetadata[MODULE_KEY].records;
         assert([2, 4, 6].every(floor => next[floor - 1].keywordText === '人物' + floor + ',地点' + floor + ',12，12'), 'repair skipped cleaning or altered punctuation');
         const diagnostics = document.querySelector('#fm-ai-diagnostics').textContent;
-        assert(diagnostics.includes('JSON 兼容处理') && diagnostics.includes('多余括号') && diagnostics.includes('字符串楼号'), 'repair summary missing');
+        assert(['JSON 兼容处理', '引号', '多余括号', '字符串楼号'].every(note => diagnostics.includes(note)), 'repair summary missing');
         const saved = JSON.stringify(ctx.chatMetadata);
         cfg.aiKeywordEndpoint = location.origin + '/invalid-keyword-json/v1';
         document.querySelector('#fm-ai-write-mode').value = 'replace';

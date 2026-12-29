@@ -94,7 +94,9 @@ const server = createServer(async (request, response) => {
                 && keywordCalls.filter(call => call.path === url.pathname).length > 1;
             let content = JSON.stringify(directArray ? [...items].reverse() : { items });
             if (url.pathname.startsWith('/repair-keywords/')) {
-                content = '以下是结果：\n' + JSON.stringify({ items: items.map(item => ({ ...item, floor: String(item.floor) })) }).slice(0, -1) + ',}}';
+                const rows = items.map(item => ({ ...item, floor: String(item.floor) }));
+                content = '以下是结果：\n' + JSON.stringify({ items: rows })
+                    .replace(']},{"floor"', '],"},{"floor"').slice(0, -1) + ',}}';
             }
             if (url.pathname.startsWith('/invalid-keyword-json/')) content = JSON.stringify({ items: items.slice(0, 1) }) + '}';
             response.writeHead(200, { 'Content-Type':'application/json' });

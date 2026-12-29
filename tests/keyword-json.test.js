@@ -43,6 +43,34 @@ for (const [name, content] of successCases) {
     });
 }
 
+test('楼层之间多出逗号和引号，按楼号恢复两个关键词数组并保留词内撇号', () => {
+    const content = '{"items":[{"floor":282,"keywords":["白石塔","旧码头","α\'s","PORT!!!!!"],"},{"floor":283,"keywords":["白石塔","旧码头","海边灯塔","α\'s"]}]}';
+    const batch = [282, 283].map(floor => ({ id: 'floor-' + floor, floor }));
+    let notes;
+    assert.deepEqual(parseKeywordResponse(content, batch, 8, { onRepair: value => { notes = value; } }), [
+        { id: 'floor-282', keywords: ['白石塔', '旧码头', "α's", 'PORT!!!!!'] },
+        { id: 'floor-283', keywords: ['白石塔', '旧码头', '海边灯塔', "α's"] },
+    ]);
+    assert.ok(notes.some(note => note.includes('引号')));
+});
+
+test('直接数组内多处楼层交界异常，允许空白和空词表，保留修复后的楼号校验', () => {
+    const content = JSON.stringify(items).replaceAll(']},{"floor"', '], "  },\n { "floor"');
+    assert.deepEqual(parseKeywordResponse(content, records, 8), expected);
+    for (const floor of [7, 99]) {
+        assert.throws(() => parseKeywordResponse(content.replace('"floor":8', '"floor":' + floor), records, 8), /未知／重复楼号/);
+    }
+    assert.throws(() => parseKeywordResponse(content.slice(0, -4), records, 8), /无法可靠修复/);
+    assert.throws(() => parseKeywordResponse(content, records.slice(0, 2), 8), /数量与本批楼层不一致/);
+});
+
+test('合法字段、词内结构字符与非楼层对象不触发楼层交界修复', () => {
+    const value = [{ floor: 7, keywords: ['],"},{"floor":8'], '},{': '普通字段' }];
+    assert.deepEqual(parseKeywordJSON(JSON.stringify(value)), { value, repairs: [] });
+    assert.throws(() => parseKeywordJSON('[{"other":7,"keywords":[],"},{"floor":8,"keywords":[]}]'), /字段冒号缺失/);
+    assert.throws(() => parseKeywordJSON('[{"floor":7,"keywords":[],"},{"other":8,"keywords":[]}]'), /字段冒号缺失/);
+});
+
 test('合法 JSON 字符串中的结构符号、中文逗号、引号、路径和注释标记完整保留', () => {
     const words = ['12，12', '{{user}}', '城门[东]{}', '“双引号”', '"引号"', "O'Connor", 'https://example.com/a//b',
         '/*原词*/', 'C:\\town\\gate', '表情😀', '三个反引号' + fence, '全角｛［：，］｝'];
